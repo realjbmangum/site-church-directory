@@ -1,12 +1,16 @@
 /**
  * Cloudflare Access JWT check for /admin and /api/admin.
- * Fails closed when the team domain or token is missing. Audience is not
- * required: the signed issuer proves the token came from this Access team.
+ * Reads Cf-Access-Jwt-Assertion first, then the CF_Authorization cookie.
+ * The signature is checked against the team JWKS. When CF_ACCESS_AUD is set,
+ * the token audience must match that Access application. Fails closed when
+ * the team domain or token is missing.
  */
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
 
 export interface AccessEnv {
   CF_ACCESS_TEAM_DOMAIN?: string;
+  /** Access application AUD tag. When set, the JWT audience must match it. */
+  CF_ACCESS_AUD?: string;
 }
 
 export type AccessDenial = 'no-team-domain' | 'no-token' | `verify-failed:${string}`;
@@ -79,8 +83,9 @@ export async function verifyAccess(request: Request, env: AccessEnv): Promise<Ac
   if (!issuer) return { ok: false, reason: 'no-team-domain' };
   const token = readAccessToken(request);
   if (!token) return { ok: false, reason: 'no-token' };
+  const audience = env.CF_ACCESS_AUD?.trim();
   try {
-    const { payload } = await jwtVerify(token, jwks(issuer), { issuer });
+    const { payload } = await jwtVerify(token, jwks(issuer), audience ? { issuer, audience } : { issuer });
     return { ok: true, payload };
   } catch (error) {
     return { ok: false, reason: accessFailureReason(error) };

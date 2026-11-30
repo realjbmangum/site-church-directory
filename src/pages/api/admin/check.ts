@@ -1,15 +1,19 @@
 import type { APIRoute } from 'astro';
-import { sanitizePatch } from '@shared/desk';
+import { isCheckClassification, sanitizePatch } from '@shared/desk';
 import { actorEmail, getDb } from '../../../lib/db';
 import { applyCheck, dismissCheck } from '../../../lib/desk-actions';
-import { formText, originDenied, redirect } from '../../../lib/http';
+import { queueCheck } from '../../../lib/desk-queue';
+import { formText, originDenied, redirect, safeAdminPath } from '../../../lib/http';
 
-const CLASSES = new Set(['unchanged', 'minor_update', 'major_update', 'likely_closed', 'check_failed']);
+function back(path: string, key: string, value: string): Response {
+  const join = path.includes('?') ? '&' : '?';
+  return redirect(`${path}${join}${key}=${value}`);
+}
 
 export const POST: APIRoute = async ({ request, locals }) => {
   if (originDenied(request)) return new Response('Forbidden', { status: 403 });
   const db = getDb(locals);
-  if (!db) return redirect('/admin/checks?error=save_failed');
+  if (!db) return redirect('/admin/record?error=save_failed');
   const form = await request.formData();
   const action = formText(form, 'action', 20);
   const actor = actorEmail(locals);
@@ -18,36 +22,31 @@ export const POST: APIRoute = async ({ request, locals }) => {
     const churchId = formText(form, 'church_id', 120);
     const classification = formText(form, 'classification', 40);
     const reason = formText(form, 'reason', 1000);
-    if (!churchId || !CLASSES.has(classification) || !reason) return redirect('/admin/checks?error=missing');
-    const church = await db.prepare(`SELECT id FROM churches WHERE id = ?`).bind(churchId).first();
-    if (!church) return redirect('/admin/checks?error=missing');
+    if (!churchId || !isCheckClassification(classification) || !reason) return redirect('/admin/record?error=missing');
     const raw: Record<string, string> = {};
-    for (const field of ['service_times', 'phone', 'website', 'status', 'closed_reason'] as const) {
-      const value = formText(form, field, field === 'service_times' ? 2000 : 300);
+    for (const field of ['service_times', 'phone', 'website', 'status', 'closed_reason', 'proof_quote', 'proof_url', 'proof_strength', 'date_checked'] as const) {
+      const value = formText(form, field, field === 'service_times' || field === 'proof_quote' ? 2000 : 400);
       if (value) raw[field] = value;
     }
-    const patch = sanitizePatch(raw);
-    await db.prepare(
-      `INSERT INTO church_listing_checks (id, church_id, checked_at, classification, reason, proposed_changes, evidence_url)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(
-      crypto.randomUUID(),
+    const saved = await queueCheck(db, {
       churchId,
-      new Date().toISOString(),
       classification,
       reason,
-      JSON.stringify(patch),
-      formText(form, 'evidence_url', 400) || null,
-    ).run();
-    return redirect('/admin/checks?done=saved');
+      evidenceUrl: formText(form, 'evidence_url', 400) || null,
+      checkedAt: new Date().toISOString(),
+      proposed: sanitizePatch(raw),
+    });
+    if (!saved.ok) return redirect('/admin/record?error=missing');
+    return redirect(`/admin/item/check/${saved.id}?done=saved`);
   }
 
   const id = formText(form, 'id', 80);
-  const result = action === 'apply'
+  const next = safeAdminPath(formText(form, 'next', 240), id ? `/admin/item/check/${id}` : '/admin?source=check');
+  const result = action === 'apply' || action === 'approve'
     ? await applyCheck(db, id, actor)
     : action === 'dismiss'
       ? await dismissCheck(db, id, actor)
-      : { ok: false, error: 'invalid' };
-  if (!result.ok) return redirect(`/admin/checks?error=${result.error || 'invalid'}`);
-  return redirect(`/admin/checks?done=${action === 'apply' ? 'applied' : 'dismissed'}`);
+      : { ok: false as const, error: 'invalid' };
+  if (!result.ok) return back(next, 'error', result.error || 'invalid');
+  return back(next, 'done', action === 'dismiss' ? 'dismissed' : 'approved');
 };

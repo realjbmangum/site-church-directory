@@ -1,0 +1,38 @@
+---
+interface Line {
+  key: string;
+  label: string;
+  current: string;
+  proposed: string;
+  changed: boolean;
+}
+
+interface Props {
+  caption: string;
+  lines: Line[];
+}
+
+const { caption, lines } = Astro.props;
+---
+
+<div class="table-scroll">
+    <table class="data-table desk-diff">
+    <caption class="sr-only">{caption}</caption>
+    <thead>
+      <tr>
+        <th scope="col">Field</th>
+        <th scope="col">On the listing</th>
+        <th scope="col">Proposed</th>
+      </tr>
+    </thead>
+    <tbody>
+      {lines.map((line) => (
+        <tr class:list={[line.changed && 'desk-changed']}>
+          <th scope="row">{line.label}</th>
+          <td class="desk-cell"><span class="desk-side">On the listing</span>{line.current}</td>
+          <td class="desk-cell"><span class="desk-side">Proposed</span>{line.proposed}</td>
+        </tr>
+      ))}
+    </tbody>
+  </table>
+</div>

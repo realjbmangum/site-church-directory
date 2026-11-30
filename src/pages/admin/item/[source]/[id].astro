@@ -1,0 +1,204 @@
+---
+import AdminLayout from '../../../../layouts/AdminLayout.astro';
+import DatabaseMissing from '../../../../components/DatabaseMissing.astro';
+import DeskDiff from '../../../../components/DeskDiff.astro';
+import { isDeskSource, sourceLabel, statusLabel } from '@shared/desk';
+import { getDb } from '../../../../lib/db';
+import { loadDeskDetail } from '../../../../lib/desk-view';
+import { errorMessage, flashMessage } from '../../../../lib/flash';
+import { formatChecked, proofLabel, safeHttpUrl } from '../../../../lib/format';
+
+const source = Astro.params.source;
+const id = Astro.params.id || '';
+if (!isDeskSource(source) || !id) return Astro.redirect('/admin');
+
+const db = getDb(Astro.locals);
+const detail = db ? await loadDeskDetail(db, source, id) : null;
+const back = `/admin/item/${source}/${id}`;
+
+function historyVerb(action: string): string {
+  if (action === 'approve') return 'approved this row';
+  if (action === 'reject') return 'rejected this row';
+  if (action === 'dismiss') return 'dismissed this row';
+  if (action === 'sort') return 'marked this message sorted';
+  return action;
+}
+
+function noteAuthor(author: string, role: string): string {
+  if (role === 'bot' || author === 'churchbot') return 'ChurchBot';
+  return author;
+}
+
+const proofMissing = detail
+  ? detail.proof.every((line) => line.current === 'Empty' && (line.proposed === 'Unchanged' || line.proposed === 'Empty' || line.proposed === 'Clear this'))
+  : false;
+---
+
+<AdminLayout title={detail?.title || 'Desk row'} flash={flashMessage(Astro.url.searchParams.get('done'))} error={errorMessage(Astro.url.searchParams.get('error'))}>
+  {!db ? <DatabaseMissing /> : !detail ? (
+    <p class="card desk-panel p-4">That row is not on the desk. <a href="/admin">Back to the queue</a></p>
+  ) : (
+    <>
+      <p class="text-sm"><a href="/admin">Queue</a></p>
+      <h1 class="font-serif text-3xl mt-2">{detail.title}</h1>
+      <p class="mt-3 flex flex-wrap gap-2">
+        <span class="badge">{sourceLabel(detail.source)}</span>
+        <span class="badge">{statusLabel(detail.status)}</span>
+        {detail.classificationLabel && <span class:list={['badge', detail.classificationLabel === 'Likely closed' && 'badge-closed']}>{detail.classificationLabel}</span>}
+      </p>
+      <p class="mt-2 text-sm text-ink-soft">Added {formatChecked(detail.createdAt)}</p>
+      {detail.contact && <p class="mt-2 text-sm">From {detail.contact}</p>}
+      {detail.decidedBy && <p class="mt-2 text-sm">Decided by {detail.decidedBy}{detail.decidedAt ? ` on ${formatChecked(detail.decidedAt)}` : ''}.</p>}
+      {detail.message && <p class="mt-4 max-w-2xl">{detail.message}</p>}
+      {detail.evidenceUrl && safeHttpUrl(detail.evidenceUrl) && (
+        <p class="mt-3 text-sm"><a href={safeHttpUrl(detail.evidenceUrl)!}>Source of this check</a></p>
+      )}
+      {detail.assetNote && <p class="mt-3 text-sm">{detail.assetNote}</p>}
+      {detail.church && (
+        <p class="mt-3 text-sm"><a href={`/church/${detail.church.slug}`}>Open the listing</a></p>
+      )}
+
+      {detail.source === 'inbox' && (
+        <section class="mt-8">
+          <h2 class="font-serif text-2xl">Message</h2>
+          <p class="mt-2 text-sm text-ink-soft">Reading or sorting mail does not change a listing.</p>
+          {detail.church ? (
+            <p class="mt-2 text-sm">Matched {detail.matchMethod || 'a church'}: {detail.church.name}</p>
+          ) : (
+            <p class="mt-2 text-sm">No listing is tied to this message.</p>
+          )}
+          {detail.inboxBody ? (
+            <pre class="desk-note mt-3 whitespace-pre-wrap">{detail.inboxBody.slice(0, 4000)}</pre>
+          ) : (
+            <p class="mt-3 card desk-panel p-4">This message has no text body.</p>
+          )}
+        </section>
+      )}
+
+      {(detail.source !== 'inbox' || detail.church) && (
+        <section class="mt-8">
+          <h2 class="font-serif text-2xl">Proof</h2>
+          {proofMissing ? (
+            <p class="mt-2 text-ink-soft">No proof quote, source URL, or date checked on this row yet.</p>
+          ) : (
+            <>
+              <p class="mt-2 text-sm text-ink-soft">The quote, the page it came from, and the date it was checked.</p>
+              <DeskDiff caption="Proof on the listing and in this proposal" lines={detail.proof} />
+              {detail.church?.proof_strength && <p class="mt-2 text-sm text-ink-soft">{proofLabel(detail.church.proof_strength)}</p>}
+            </>
+          )}
+        </section>
+      )}
+
+      <section class="mt-8">
+        <h2 class="font-serif text-2xl">Proposed change</h2>
+        {detail.source === 'inbox' ? (
+          <p class="mt-2 text-ink-soft">This message does not propose a listing change.</p>
+        ) : detail.source === 'submission' && !detail.church ? (
+          <p class="mt-2 text-ink-soft">No live listing yet. Approving creates one and leaves it open.</p>
+        ) : !detail.church ? (
+          <p class="mt-2 text-ink-soft">The church row for this item is missing, so there is nothing to compare.</p>
+        ) : null}
+        {detail.changes.length === 0 ? (
+          <p class="mt-3 card desk-panel p-4">This row does not change any listing fields.</p>
+        ) : (
+          <DeskDiff caption="Proposed change beside the current listing" lines={detail.changes} />
+        )}
+      </section>
+
+      {(detail.canApprove || detail.canReject || detail.canDismiss) && (
+        <section class="mt-8">
+          <h2 class="font-serif text-2xl">Decision</h2>
+          <p class="mt-2 text-sm text-ink-soft">
+            {detail.source === 'inbox'
+              ? 'Sorting or dismissing this message does not change a listing.'
+              : detail.closesOnApprove
+                ? 'Approve marks the church closed and keeps the row. It does not delete it.'
+                : 'Approve updates the listing. Reject and dismiss leave it as it is.'}
+          </p>
+          <div class="mt-4 flex flex-wrap gap-2">
+            {detail.canApprove && (
+              <form method="post" action={detail.source === 'submission' ? '/api/admin/submission' : detail.source === 'edit' ? '/api/admin/edit' : '/api/admin/check'}>
+                <input type="hidden" name="id" value={detail.id} />
+                <input type="hidden" name="action" value="approve" />
+                <input type="hidden" name="next" value={back} />
+                <button class="btn-primary" type="submit">{detail.closesOnApprove ? 'Approve and mark closed' : 'Approve'}</button>
+              </form>
+            )}
+            {detail.canReject && (
+              <form method="post" action={detail.source === 'submission' ? '/api/admin/submission' : '/api/admin/edit'}>
+                <input type="hidden" name="id" value={detail.id} />
+                <input type="hidden" name="action" value="reject" />
+                <input type="hidden" name="next" value={back} />
+                <button class="btn-quiet" type="submit">Reject</button>
+              </form>
+            )}
+            {detail.canDismiss && detail.source === 'check' && (
+              <form method="post" action="/api/admin/check">
+                <input type="hidden" name="id" value={detail.id} />
+                <input type="hidden" name="action" value="dismiss" />
+                <input type="hidden" name="next" value={back} />
+                <button class="btn-quiet" type="submit">Dismiss</button>
+              </form>
+            )}
+            {detail.canDismiss && detail.source === 'inbox' && (
+              <>
+                <form method="post" action="/api/admin/inbox">
+                  <input type="hidden" name="id" value={detail.id} />
+                  <input type="hidden" name="action" value="sort" />
+                  <input type="hidden" name="next" value={back} />
+                  <button class="btn-secondary" type="submit">Mark sorted</button>
+                </form>
+                <form method="post" action="/api/admin/inbox">
+                  <input type="hidden" name="id" value={detail.id} />
+                  <input type="hidden" name="action" value="dismiss" />
+                  <input type="hidden" name="next" value={back} />
+                  <button class="btn-quiet" type="submit">Dismiss</button>
+                </form>
+              </>
+            )}
+          </div>
+        </section>
+      )}
+
+      <section class="mt-10">
+        <h2 class="font-serif text-2xl">Notes</h2>
+        <p class="mt-2 text-sm text-ink-soft">Notes are for you and ChurchBot. A note does not change the listing.</p>
+        {detail.notes.length === 0 ? (
+          <p class="mt-3 card desk-panel p-4">No notes yet.</p>
+        ) : (
+          <ol class="mt-3 grid gap-3">
+            {detail.notes.map((note) => (
+              <li class:list={['desk-note', note.author_role === 'bot' && 'desk-note-bot']}>
+                <p class="text-sm text-ink-soft">{noteAuthor(note.author, note.author_role)}, {formatChecked(note.created_at)}</p>
+                <p class="mt-1 whitespace-pre-wrap">{note.body}</p>
+              </li>
+            ))}
+          </ol>
+        )}
+        <form method="post" action="/api/admin/note" class="mt-4 grid gap-3 max-w-2xl">
+          <input type="hidden" name="source" value={detail.source} />
+          <input type="hidden" name="id" value={detail.id} />
+          <input type="hidden" name="next" value={back} />
+          <label>Add a note
+            <textarea class="field mt-1" name="body" required maxlength="2000" rows="3"></textarea>
+          </label>
+          <button class="btn-secondary" type="submit">Save note</button>
+        </form>
+      </section>
+
+      <section class="mt-10">
+        <h2 class="font-serif text-2xl">History</h2>
+        {detail.history.length === 0 ? (
+          <p class="mt-3 card desk-panel p-4">No decision yet.</p>
+        ) : (
+          <ul class="mt-3 grid gap-2">
+            {detail.history.map((event) => (
+              <li class="text-sm">{formatChecked(event.created_at)}. {event.actor} {historyVerb(event.action)}.</li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </>
+  )}
+</AdminLayout>

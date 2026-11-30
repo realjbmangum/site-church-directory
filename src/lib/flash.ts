@@ -4,6 +4,8 @@ const FLASH: Record<string, string> = {
   applied: 'Applied. The public listing was updated from this check.',
   dismissed: 'Dismissed. The public listing was not changed.',
   saved: 'Saved in the queue. The public listing was not changed.',
+  noted: 'Note saved. The public listing was not changed.',
+  sorted: 'Marked sorted. The public listing was not changed.',
 };
 
 const ERRORS: Record<string, string> = {
@@ -11,6 +13,8 @@ const ERRORS: Record<string, string> = {
   missing: 'A required field was empty, or that church could not be found.',
   save_failed: 'The save did not finish.',
   invalid: 'That action is not recognized.',
+  closed_reason: 'A closed church needs a closed reason. The listing was not changed.',
+  not_found: 'That row is not on the desk.',
 };
 
 export function flashMessage(code: string | null): string | null {

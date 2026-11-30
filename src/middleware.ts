@@ -1,6 +1,7 @@
 import { defineMiddleware } from 'astro:middleware';
 import { ADMIN_ENTRY_HEADER, adminEntryLocation } from './lib/admin-entry';
 import { accessDenyResponse, verifyAccess, type AccessEnv } from './lib/access';
+import { botOnHumanRoute, botPresentsToken } from './lib/bot-auth';
 
 const SECURITY_HEADERS: Record<string, string> = {
   'Strict-Transport-Security': 'max-age=63072000; includeSubDomains',
@@ -9,6 +10,7 @@ const SECURITY_HEADERS: Record<string, string> = {
   'X-Frame-Options': 'SAMEORIGIN',
 };
 
+// Human desk only. /api/bot uses CHURCHBOT_TOKEN and stays outside Access.
 const PROTECTED = [/^\/admin(\/|$)/, /^\/api\/admin(\/|$)/];
 
 function withHeaders(response: Response, extra?: Record<string, string>): Response {
@@ -48,7 +50,11 @@ export const onRequest = defineMiddleware(async (context, next) => {
     return withHeaders(response);
   }
 
-  const env = (context.locals.runtime?.env ?? {}) as AccessEnv;
+  const env = (context.locals.runtime?.env ?? {}) as AccessEnv & { CHURCHBOT_TOKEN?: string };
+  if (botPresentsToken(context.request, env)) {
+    console.log(JSON.stringify({ event: 'bot_blocked_on_human_route', path }));
+    return withHeaders(botOnHumanRoute(path));
+  }
   const identity = await verifyAccess(context.request, env);
   const devBypass =
     import.meta.env.DEV &&

@@ -1476,3 +1476,104 @@ a.chip.btn-primary:visited {
     box-shadow: var(--shadow);
   }
 }
+
+.desk-panel {
+  border-color: var(--line);
+  box-shadow: 0 10px 28px rgba(48, 36, 18, 0.06);
+}
+
+a.desk-row {
+  display: block;
+  padding: 1rem 1.1rem;
+  text-decoration: none;
+  color: inherit;
+}
+
+a.desk-row:hover {
+  border-color: var(--ink);
+}
+
+.desk-num {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.chip .desk-num {
+  margin-left: 0.45rem;
+}
+
+.desk-cell {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+table.desk-diff {
+  min-width: 42rem;
+}
+
+.desk-side {
+  display: none;
+}
+
+.desk-diff th[scope='row'] {
+  min-width: 8.5rem;
+  white-space: nowrap;
+}
+
+.desk-diff .desk-cell {
+  min-width: 12rem;
+}
+
+@media (max-width: 700px) {
+  table.desk-diff {
+    min-width: 0;
+  }
+
+  .desk-diff thead {
+    display: none;
+  }
+
+  .desk-diff tr,
+  .desk-diff th,
+  .desk-diff td {
+    display: block;
+    min-width: 0;
+    white-space: normal;
+  }
+
+  .desk-diff tr {
+    border-bottom: 1px solid var(--line);
+    padding: 0.75rem 0.85rem;
+  }
+
+  .desk-diff th,
+  .desk-diff td {
+    border-bottom: 0;
+    padding: 0.15rem 0;
+  }
+
+  .desk-side {
+    display: block;
+    margin-top: 0.35rem;
+    color: var(--ink-soft);
+    font-size: 0.78rem;
+    font-weight: 600;
+  }
+}
+
+.data-table tr.desk-changed th,
+.data-table tr.desk-changed td {
+  background: var(--inset);
+}
+
+.desk-note {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  padding: 0.85rem 1rem;
+}
+
+.desk-note-bot {
+  background: var(--inset);
+}
+

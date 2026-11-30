@@ -1,3 +1,4 @@
+import { queueStatus, type DeskSource, type DeskState } from '@shared/desk';
 import { all, first } from './db';
 
 const CHURCH_SELECT = `
@@ -223,30 +224,288 @@ export interface DeskCounts {
   submissions: number;
   edits: number;
   checks: number;
-  inbox: number;
-  churches: number;
-  closed: number;
+  inboxUnsorted: number;
+  openChurches: number;
+  closedChurches: number;
 }
 
 export async function deskCounts(db: D1Database): Promise<DeskCounts> {
-  const row = await first<{
-    submissions: number;
-    edits: number;
-    checks: number;
-    inbox: number;
-    churches: number;
-    closed: number;
-  }>(
+  const row = await first<DeskCounts>(
     db,
     `SELECT
       (SELECT COUNT(*) FROM church_submissions WHERE status = 'waiting') AS submissions,
       (SELECT COUNT(*) FROM church_edit_requests WHERE status = 'waiting') AS edits,
       (SELECT COUNT(*) FROM church_listing_checks WHERE status = 'waiting') AS checks,
-      (SELECT COUNT(*) FROM inbox_messages) AS inbox,
-      (SELECT COUNT(*) FROM churches WHERE status = 'open') AS churches,
-      (SELECT COUNT(*) FROM churches WHERE status = 'closed') AS closed`,
+      (SELECT COUNT(*) FROM inbox_messages WHERE desk_status = 'unsorted') AS inboxUnsorted,
+      (SELECT COUNT(*) FROM churches WHERE status = 'open') AS openChurches,
+      (SELECT COUNT(*) FROM churches WHERE status = 'closed') AS closedChurches`,
   );
-  return row ?? { submissions: 0, edits: 0, checks: 0, inbox: 0, churches: 0, closed: 0 };
+  return row ?? { submissions: 0, edits: 0, checks: 0, inboxUnsorted: 0, openChurches: 0, closedChurches: 0 };
+}
+
+export interface WeekNumbers {
+  openChurches: number;
+  closedChurches: number;
+  submissionsWaiting: number;
+  editsWaiting: number;
+  checksWaiting: number;
+  inboxUnsorted: number;
+  checksRecorded: number;
+  checksApproved: number;
+  checksDismissed: number;
+  submissionsApproved: number;
+  editsApproved: number;
+  submissionsRejected: number;
+  editsRejected: number;
+  inboxReceived: number;
+}
+
+export async function weekNumbers(db: D1Database, since: string): Promise<WeekNumbers> {
+  const row = await first<WeekNumbers>(
+    db,
+    `SELECT
+      (SELECT COUNT(*) FROM churches WHERE status = 'open') AS openChurches,
+      (SELECT COUNT(*) FROM churches WHERE status = 'closed') AS closedChurches,
+      (SELECT COUNT(*) FROM church_submissions WHERE status = 'waiting') AS submissionsWaiting,
+      (SELECT COUNT(*) FROM church_edit_requests WHERE status = 'waiting') AS editsWaiting,
+      (SELECT COUNT(*) FROM church_listing_checks WHERE status = 'waiting') AS checksWaiting,
+      (SELECT COUNT(*) FROM inbox_messages WHERE desk_status = 'unsorted') AS inboxUnsorted,
+      (SELECT COUNT(*) FROM church_listing_checks WHERE created_at >= ?) AS checksRecorded,
+      (SELECT COUNT(*) FROM church_listing_checks WHERE status = 'applied' AND decided_at >= ?) AS checksApproved,
+      (SELECT COUNT(*) FROM church_listing_checks WHERE status = 'dismissed' AND decided_at >= ?) AS checksDismissed,
+      (SELECT COUNT(*) FROM church_submissions WHERE status = 'approved' AND decided_at >= ?) AS submissionsApproved,
+      (SELECT COUNT(*) FROM church_edit_requests WHERE status = 'approved' AND decided_at >= ?) AS editsApproved,
+      (SELECT COUNT(*) FROM church_submissions WHERE status = 'rejected' AND decided_at >= ?) AS submissionsRejected,
+      (SELECT COUNT(*) FROM church_edit_requests WHERE status = 'rejected' AND decided_at >= ?) AS editsRejected,
+      (SELECT COUNT(*) FROM inbox_messages WHERE received_at >= ?) AS inboxReceived`,
+    since,
+    since,
+    since,
+    since,
+    since,
+    since,
+    since,
+    since,
+  );
+  return (
+    row ?? {
+      openChurches: 0,
+      closedChurches: 0,
+      submissionsWaiting: 0,
+      editsWaiting: 0,
+      checksWaiting: 0,
+      inboxUnsorted: 0,
+      checksRecorded: 0,
+      checksApproved: 0,
+      checksDismissed: 0,
+      submissionsApproved: 0,
+      editsApproved: 0,
+      submissionsRejected: 0,
+      editsRejected: 0,
+      inboxReceived: 0,
+    }
+  );
+}
+
+export interface QueueItem {
+  source: DeskSource;
+  id: string;
+  title: string;
+  summary: string;
+  status: string;
+  created_at: string;
+  church_id: string | null;
+  church_slug: string | null;
+}
+
+function clip(value: string | null | undefined, max = 140): string {
+  if (!value) return '';
+  const clean = value.replace(/\s+/g, ' ').trim();
+  if (clean.length <= max) return clean;
+  return `${clean.slice(0, max - 1).trim()}...`;
+}
+
+export async function listDeskQueue(db: D1Database, source: DeskSource | 'all', state: DeskState): Promise<QueueItem[]> {
+  const items: QueueItem[] = [];
+  const want = (kind: DeskSource) => source === 'all' || source === kind;
+
+  if (want('submission')) {
+    const status = queueStatus('submission', state);
+    if (status) {
+      const rows = await all<SubmissionRow>(
+        db,
+        `SELECT * FROM church_submissions WHERE status = ? ORDER BY created_at DESC LIMIT 100`,
+        status,
+      );
+      for (const row of rows) {
+        items.push({
+          source: 'submission',
+          id: row.id,
+          title: row.name,
+          summary: clip([row.city, row.state, row.submitter_name].filter(Boolean).join(', ')) || 'New listing',
+          status: row.status,
+          created_at: row.created_at,
+          church_id: row.church_id,
+          church_slug: row.church_id,
+        });
+      }
+    }
+  }
+
+  if (want('edit')) {
+    const status = queueStatus('edit', state);
+    if (status) {
+      const rows = await all<EditRow>(
+        db,
+        `SELECT e.*, c.slug AS church_slug
+         FROM church_edit_requests e
+         LEFT JOIN churches c ON c.id = e.church_id
+         WHERE e.status = ?
+         ORDER BY e.created_at DESC
+         LIMIT 100`,
+        status,
+      );
+      for (const row of rows) {
+        const slug = (row as EditRow & { church_slug?: string | null }).church_slug ?? null;
+        items.push({
+          source: 'edit',
+          id: row.id,
+          title: row.church_name || 'Suggested edit',
+          summary: clip(row.message) || 'Suggested change',
+          status: row.status,
+          created_at: row.created_at,
+          church_id: row.church_id,
+          church_slug: slug,
+        });
+      }
+    }
+  }
+
+  if (want('check')) {
+    const status = queueStatus('check', state);
+    if (status) {
+      const rows = await listChecks(db, status);
+      for (const row of rows) {
+        items.push({
+          source: 'check',
+          id: row.id,
+          title: row.church_name || row.church_id,
+          summary: clip(row.reason) || row.classification,
+          status: row.status,
+          created_at: row.created_at,
+          church_id: row.church_id,
+          church_slug: row.church_slug,
+        });
+      }
+    }
+  }
+
+  if (want('inbox')) {
+    const status = queueStatus('inbox', state);
+    if (status) {
+      const rows = await all<InboxRow & { desk_status: string }>(
+        db,
+        `SELECT m.id, m.received_at, m.sender_name, m.sender_email, m.recipient, m.subject, m.text_body,
+                m.matched_church_id, m.match_method, m.forward_error, m.created_at, m.desk_status,
+                c.name AS church_name, c.slug AS church_slug
+         FROM inbox_messages m
+         LEFT JOIN churches c ON c.id = m.matched_church_id
+         WHERE m.desk_status = ?
+         ORDER BY m.received_at DESC
+         LIMIT 100`,
+        status,
+      );
+      for (const row of rows) {
+        items.push({
+          source: 'inbox',
+          id: row.id,
+          title: row.subject || '(no subject)',
+          summary: clip([row.sender_name, row.sender_email].filter(Boolean).join(' ')) || 'Inbox message',
+          status: row.desk_status,
+          created_at: row.received_at,
+          church_id: row.matched_church_id,
+          church_slug: row.church_slug,
+        });
+      }
+    }
+  }
+
+  items.sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0));
+  return items.slice(0, 100);
+}
+
+export interface DeskNoteRow {
+  id: string;
+  author: string;
+  author_role: string;
+  body: string;
+  created_at: string;
+}
+
+export function listDeskNotes(db: D1Database, source: string, id: string): Promise<DeskNoteRow[]> {
+  return all<DeskNoteRow>(
+    db,
+    `SELECT id, author, author_role, body, created_at FROM desk_notes WHERE source = ? AND source_id = ? ORDER BY created_at ASC LIMIT 100`,
+    source,
+    id,
+  );
+}
+
+export interface DeskAuditRow {
+  id: string;
+  actor: string;
+  action: string;
+  created_at: string;
+  church_id: string | null;
+}
+
+export function listDeskAudit(db: D1Database, source: string, id: string): Promise<DeskAuditRow[]> {
+  return all<DeskAuditRow>(
+    db,
+    `SELECT id, actor, action, created_at, church_id FROM desk_audit WHERE source = ? AND source_id = ? ORDER BY created_at DESC LIMIT 20`,
+    source,
+    id,
+  );
+}
+
+export function getChurchById(db: D1Database, id: string): Promise<ChurchRecord | null> {
+  return first<ChurchRecord>(db, `${CHURCH_SELECT} WHERE c.id = ?`, id);
+}
+
+export function getSubmission(db: D1Database, id: string): Promise<SubmissionRow | null> {
+  return first<SubmissionRow>(db, `SELECT * FROM church_submissions WHERE id = ?`, id);
+}
+
+export function getEdit(db: D1Database, id: string): Promise<EditRow | null> {
+  return first<EditRow>(db, `SELECT * FROM church_edit_requests WHERE id = ?`, id);
+}
+
+export function getCheck(db: D1Database, id: string): Promise<CheckRow | null> {
+  return first<CheckRow>(
+    db,
+    `SELECT k.*, c.name AS church_name, c.slug AS church_slug
+     FROM church_listing_checks k
+     LEFT JOIN churches c ON c.id = k.church_id
+     WHERE k.id = ?`,
+    id,
+  );
+}
+
+export interface InboxDetail extends InboxRow {
+  desk_status: string;
+}
+
+export function getInboxMessage(db: D1Database, id: string): Promise<InboxDetail | null> {
+  return first<InboxDetail>(
+    db,
+    `SELECT m.id, m.received_at, m.sender_name, m.sender_email, m.recipient, m.subject, m.text_body,
+            m.matched_church_id, m.match_method, m.forward_error, m.created_at, m.desk_status,
+            c.name AS church_name, c.slug AS church_slug
+     FROM inbox_messages m
+     LEFT JOIN churches c ON c.id = m.matched_church_id
+     WHERE m.id = ?`,
+    id,
+  );
 }
 
 export interface SubmissionRow {

@@ -1,0 +1,97 @@
+---
+import AdminLayout from '../../layouts/AdminLayout.astro';
+import DatabaseMissing from '../../components/DatabaseMissing.astro';
+import { getDb } from '../../lib/db';
+import { errorMessage, flashMessage } from '../../lib/flash';
+import { listChurchOptions } from '../../lib/queries';
+
+const db = getDb(Astro.locals);
+const churches = db ? await listChurchOptions(db) : [];
+---
+
+<AdminLayout title="Add to the queue" flash={flashMessage(Astro.url.searchParams.get('done'))} error={errorMessage(Astro.url.searchParams.get('error'))}>
+  {db ? (
+    <>
+      <h1 class="font-serif text-3xl">Add to the queue</h1>
+      <p class="mt-2 max-w-2xl text-ink-soft">These forms only add a waiting row. The public listing changes when you approve that row.</p>
+
+      <form method="post" action="/api/admin/check" class="mt-6 card desk-panel p-5 grid gap-3">
+        <h2 class="font-serif text-2xl">Record a check</h2>
+        <input type="hidden" name="action" value="create" />
+        <label class="text-sm">Church
+          <select class="field mt-1" name="church_id" required>
+            <option value="">Choose</option>
+            {churches.map((church) => <option value={church.id}>{church.name}{church.city ? `, ${church.city}` : ''}</option>)}
+          </select>
+        </label>
+        <label class="text-sm">What you found
+          <select class="field mt-1" name="classification">
+            <option value="unchanged">Unchanged</option>
+            <option value="minor_update">Minor update</option>
+            <option value="major_update">Major update</option>
+            <option value="likely_closed">Likely closed</option>
+            <option value="check_failed">Check failed</option>
+          </select>
+        </label>
+        <label class="text-sm">Reason
+          <textarea class="field mt-1" name="reason" required rows="3" maxlength="1000"></textarea>
+        </label>
+        <label class="text-sm">Source URL
+          <input class="field mt-1" name="evidence_url" type="url" maxlength="400" />
+        </label>
+        <label class="text-sm">Proof quote
+          <textarea class="field mt-1" name="proof_quote" rows="3" maxlength="2000"></textarea>
+        </label>
+        <div class="grid sm:grid-cols-2 gap-3">
+          <label class="text-sm">Proof URL
+            <input class="field mt-1" name="proof_url" type="url" maxlength="400" />
+          </label>
+          <label class="text-sm">Date checked
+            <input class="field mt-1" name="date_checked" type="date" />
+          </label>
+          <label class="text-sm">New service times
+            <textarea class="field mt-1" name="service_times" rows="2"></textarea>
+          </label>
+          <label class="text-sm">New phone
+            <input class="field mt-1" name="phone" />
+          </label>
+          <label class="text-sm">New website
+            <input class="field mt-1" name="website" />
+          </label>
+          <label class="text-sm">Set status
+            <select class="field mt-1" name="status">
+              <option value="">Leave as is</option>
+              <option value="open">Open</option>
+              <option value="closed">Closed</option>
+            </select>
+          </label>
+        </div>
+        <label class="text-sm">Closed reason, if you are marking it closed
+          <input class="field mt-1" name="closed_reason" maxlength="300" />
+        </label>
+        <button class="btn-secondary" type="submit">Add the check</button>
+      </form>
+
+      <form method="post" action="/api/admin/photo" enctype="multipart/form-data" class="mt-8 card desk-panel p-5 grid gap-3">
+        <h2 class="font-serif text-2xl">Propose a photo or logo</h2>
+        <p class="text-sm text-ink-soft">The file waits on an edit row. Approving that row is what puts it on the church page.</p>
+        <label class="text-sm">Church
+          <select class="field mt-1" name="church_id" required>
+            <option value="">Choose</option>
+            {churches.map((church) => <option value={church.id}>{church.name}{church.city ? `, ${church.city}` : ''}</option>)}
+          </select>
+        </label>
+        <label class="text-sm">Use as
+          <select class="field mt-1" name="role">
+            <option value="photo">Photo</option>
+            <option value="logo">Logo</option>
+          </select>
+        </label>
+        <label class="text-sm">File (JPEG, PNG, or WebP, up to 4 MB)
+          <input class="mt-1 block" type="file" name="file" accept="image/jpeg,image/png,image/webp" required />
+        </label>
+        <button class="btn-secondary" type="submit">Add the photo</button>
+      </form>
+    </>
+  ) : <DatabaseMissing />}
+</AdminLayout>

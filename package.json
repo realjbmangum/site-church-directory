@@ -13,7 +13,8 @@
     "db:seed": "node --experimental-strip-types scripts/seed.ts",
     "db:seed-filters": "node --experimental-strip-types scripts/seed-attributes.ts",
     "db:geocode": "node --experimental-strip-types scripts/geocode.ts",
-    "db:setup": "npm run db:migrate && npm run db:seed && npm run db:seed-filters"
+    "db:setup": "npm run db:migrate && npm run db:seed && npm run db:seed-filters",
+    "db:seed-desk": "node --experimental-strip-types scripts/seed-desk.ts"
   },
   "dependencies": {
     "@astrojs/cloudflare": "^12.6.12",
