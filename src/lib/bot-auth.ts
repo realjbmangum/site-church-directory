@@ -17,6 +17,14 @@ export function tokensMatch(given: string, expected: string): boolean {
   return mismatch === 0;
 }
 
+const BOT_PATH = /^\/api\/bot(\/|$)/;
+
+/** True when this request is under /api/bot and must be rejected before any route runs. */
+export function botPathDenied(pathname: string, request: Request, env: { CHURCHBOT_TOKEN?: string }): boolean {
+  if (!BOT_PATH.test(pathname)) return false;
+  return authorizeBot(request, env) !== 'ok';
+}
+
 export function authorizeBot(request: Request, env: { CHURCHBOT_TOKEN?: string }): 'ok' | 'unauthorized' {
   const expected = env.CHURCHBOT_TOKEN?.trim() ?? '';
   if (!expected) return 'unauthorized';

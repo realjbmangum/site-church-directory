@@ -111,7 +111,7 @@ Authorization: Bearer <CHURCHBOT_TOKEN>
 Content-Type: application/json
 ```
 
-Wrong or missing token: `401` `{ "error": "unauthorized" }`. The body does not say whether the secret is unset.
+Wrong or missing token, including when `CHURCHBOT_TOKEN` is unset: `401` `{ "error": "unauthorized" }` for every path under `/api/bot`, and for every method. That response is sent before a route or the public 404 page runs. The body does not say whether the secret is unset.
 
 `GET /api/bot/queue?source=check&state=waiting`
 

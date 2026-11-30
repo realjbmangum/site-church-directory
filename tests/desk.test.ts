@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { parseBotCheck, parseBotEdit, parseBotNote } from '../shared/bot.ts';
 import { diffPatch, proofLines, queueStatus, submissionPatch } from '../shared/desk.ts';
-import { bearerToken, tokensMatch } from '../src/lib/bot-auth.ts';
+import { bearerToken, botPathDenied, tokensMatch } from '../src/lib/bot-auth.ts';
 import { readAccessToken } from '../src/lib/access.ts';
 import { safeAdminPath } from '../src/lib/http.ts';
 
@@ -19,6 +19,22 @@ test('the access check reads Cf-Access-Jwt-Assertion before the cookie', () => {
     headers: { Cookie: 'CF_Authorization=cookie-token' },
   });
   assert.equal(readAccessToken(cookieOnly), 'cookie-token');
+});
+
+test('an unset bot token denies every /api/bot path before a route runs', () => {
+  const env = {};
+  for (const path of ['/api/bot', '/api/bot/', '/api/bot/queue', '/api/bot/checks', '/api/bot/edits', '/api/bot/notes', '/api/bot/nope']) {
+    assert.equal(botPathDenied(path, new Request(`https://findachurch.directory${path}`), env), true);
+  }
+  const post = new Request('https://findachurch.directory/api/bot/checks', { method: 'POST', body: '{}' });
+  assert.equal(botPathDenied('/api/bot/checks', post, env), true);
+  assert.equal(botPathDenied('/admin', new Request('https://findachurch.directory/admin'), env), false);
+  assert.equal(botPathDenied('/api/admin/check', new Request('https://findachurch.directory/api/admin/check'), env), false);
+  const configured = { CHURCHBOT_TOKEN: 'desk-token' };
+  const wrong = new Request('https://findachurch.directory/api/bot/queue', { headers: { Authorization: 'Bearer nope' } });
+  const right = new Request('https://findachurch.directory/api/bot/checks', { headers: { Authorization: 'Bearer desk-token' } });
+  assert.equal(botPathDenied('/api/bot/queue', wrong, configured), true);
+  assert.equal(botPathDenied('/api/bot/checks', right, configured), false);
 });
 
 test('bot token compare does not treat a shorter token as a match', () => {

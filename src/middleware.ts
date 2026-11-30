@@ -1,7 +1,8 @@
 import { defineMiddleware } from 'astro:middleware';
 import { ADMIN_ENTRY_HEADER, adminEntryLocation } from './lib/admin-entry';
 import { accessDenyResponse, verifyAccess, type AccessEnv } from './lib/access';
-import { botOnHumanRoute, botPresentsToken } from './lib/bot-auth';
+import { botOnHumanRoute, botPathDenied, botPresentsToken } from './lib/bot-auth';
+import { json } from './lib/http';
 
 const SECURITY_HEADERS: Record<string, string> = {
   'Strict-Transport-Security': 'max-age=63072000; includeSubDomains',
@@ -42,6 +43,13 @@ export const onRequest = defineMiddleware(async (context, next) => {
     return withHeaders(new Response(null, { status: 301, headers: { Location: adminEntry } }));
   }
 
+  const env = (context.locals.runtime?.env ?? {}) as AccessEnv & { CHURCHBOT_TOKEN?: string };
+  // Missing or wrong CHURCHBOT_TOKEN denies every /api/bot path before a route or the 404 page.
+  if (botPathDenied(path, context.request, env)) {
+    console.log(JSON.stringify({ event: 'bot_denied', path }));
+    return withHeaders(json({ error: 'unauthorized' }, 401));
+  }
+
   if (!PROTECTED.some((pattern) => pattern.test(path))) {
     const response = await next();
     if (url.pathname === '/map' && url.search) {
@@ -50,7 +58,6 @@ export const onRequest = defineMiddleware(async (context, next) => {
     return withHeaders(response);
   }
 
-  const env = (context.locals.runtime?.env ?? {}) as AccessEnv & { CHURCHBOT_TOKEN?: string };
   if (botPresentsToken(context.request, env)) {
     console.log(JSON.stringify({ event: 'bot_blocked_on_human_route', path }));
     return withHeaders(botOnHumanRoute(path));
