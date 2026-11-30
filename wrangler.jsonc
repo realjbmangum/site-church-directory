@@ -23,6 +23,9 @@
   },
   // Existing D1 and R2 resources. Deploy of this Worker is approved.
   // Do not provision new resources, attach a domain, or apply migrations with --remote from this file.
+  // Set CHURCHBOT_TOKEN with: npx wrangler secret put CHURCHBOT_TOKEN
+  // Set CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD as plain vars when Access is ready.
+  // Do not put the bot token in this file.
   "d1_databases": [
     {
       "binding": "DB",

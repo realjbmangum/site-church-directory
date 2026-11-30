@@ -1,27 +1,102 @@
 ---
 import AdminLayout from '../../layouts/AdminLayout.astro';
 import DatabaseMissing from '../../components/DatabaseMissing.astro';
+import { isDeskSource, isDeskState, sourceLabel, statusLabel, type DeskSource, type DeskState } from '@shared/desk';
 import { getDb } from '../../lib/db';
 import { errorMessage, flashMessage } from '../../lib/flash';
-import { deskCounts } from '../../lib/queries';
+import { formatChecked } from '../../lib/format';
+import { deskCounts, listDeskQueue } from '../../lib/queries';
 
 const db = getDb(Astro.locals);
+const sourceParam = Astro.url.searchParams.get('source');
+const stateParam = Astro.url.searchParams.get('state');
+const source: DeskSource | 'all' = isDeskSource(sourceParam) ? sourceParam : 'all';
+const state: DeskState = isDeskState(stateParam) ? stateParam : 'waiting';
 const counts = db ? await deskCounts(db) : null;
+const rows = db ? await listDeskQueue(db, source, state) : [];
+
+function href(nextSource: DeskSource | 'all', nextState: DeskState): string {
+  const params = new URLSearchParams();
+  if (nextSource !== 'all') params.set('source', nextSource);
+  if (nextState !== 'waiting') params.set('state', nextState);
+  const query = params.toString();
+  return query ? `/admin?${query}` : '/admin';
+}
+
+const waitingTotal = counts ? counts.submissions + counts.edits + counts.checks + counts.inboxUnsorted : 0;
+function countWord(count: number, singular: string, plural: string): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+const waitingLine = counts
+  ? `${waitingTotal} waiting: ${countWord(counts.submissions, 'submission', 'submissions')}, ${countWord(counts.edits, 'edit', 'edits')}, ${countWord(counts.checks, 'check', 'checks')}, ${countWord(counts.inboxUnsorted, 'unsorted message', 'unsorted messages')}.`
+  : '';
+const kinds: { id: DeskSource | 'all'; label: string; count: number | null }[] = [
+  { id: 'all', label: 'All', count: waitingTotal },
+  { id: 'submission', label: 'Submissions', count: counts?.submissions ?? 0 },
+  { id: 'edit', label: 'Edits', count: counts?.edits ?? 0 },
+  { id: 'check', label: 'Checks', count: counts?.checks ?? 0 },
+  { id: 'inbox', label: 'Inbox', count: counts?.inboxUnsorted ?? 0 },
+];
+const states: { id: DeskState; label: string }[] = [
+  { id: 'waiting', label: 'Waiting' },
+  { id: 'approved', label: 'Approved' },
+  { id: 'rejected', label: 'Rejected' },
+  { id: 'dismissed', label: 'Dismissed' },
+  { id: 'sorted', label: 'Sorted' },
+];
 ---
 
-<AdminLayout title="Overview" flash={flashMessage(Astro.url.searchParams.get('done'))} error={errorMessage(Astro.url.searchParams.get('error'))}>
+<AdminLayout title="Queue" flash={flashMessage(Astro.url.searchParams.get('done'))} error={errorMessage(Astro.url.searchParams.get('error'))}>
   {db && counts ? (
     <>
-      <h1 class="font-serif text-3xl text-gray-900">Waiting on a decision</h1>
-      <p class="mt-2 max-w-2xl text-gray-700">Approve or reject a row to change a public listing. Until then, the site keeps the last approved version. Closed churches stay in the database.</p>
-      <div class="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        <a href="/admin/submissions" class="card p-4"><p class="text-sm text-gray-600">Submissions</p><p class="font-serif text-3xl">{counts.submissions}</p></a>
-        <a href="/admin/edits" class="card p-4"><p class="text-sm text-gray-600">Suggested edits</p><p class="font-serif text-3xl">{counts.edits}</p></a>
-        <a href="/admin/checks" class="card p-4"><p class="text-sm text-gray-600">Listing checks</p><p class="font-serif text-3xl">{counts.checks}</p></a>
-        <a href="/admin/inbox" class="card p-4"><p class="text-sm text-gray-600">Inbox messages</p><p class="font-serif text-3xl">{counts.inbox}</p></a>
-        <div class="card p-4"><p class="text-sm text-gray-600">Open churches</p><p class="font-serif text-3xl">{counts.churches}</p></div>
-        <div class="card p-4"><p class="text-sm text-gray-600">Marked closed</p><p class="font-serif text-3xl">{counts.closed}</p></div>
+      <h1 class="font-serif text-3xl">Waiting on a decision</h1>
+      <p class="mt-2 max-w-2xl text-ink-soft">
+        {waitingTotal === 0
+          ? 'Nothing is waiting. ChurchBot can propose a check or an edit. You approve it here.'
+          : waitingLine}
+        {' '}Approve is the only action that changes a public listing.
+      </p>
+
+      <div class="mt-6 flex flex-wrap gap-2" aria-label="Kind">
+        {kinds.map((kind) => (
+          <a
+            href={href(kind.id, state)}
+            class:list={['chip', source === kind.id && 'btn-primary']}
+            aria-current={source === kind.id ? 'true' : undefined}
+            style={source === kind.id ? 'color: var(--on-spruce)' : undefined}
+          >{kind.label} <span class="desk-num">{kind.count}</span></a>
+        ))}
       </div>
+      <div class="mt-3 flex flex-wrap gap-2" aria-label="State">
+        {states.map((item) => (
+          <a
+            href={href(source, item.id)}
+            class:list={['chip', state === item.id && 'btn-primary']}
+            aria-current={state === item.id ? 'true' : undefined}
+            style={state === item.id ? 'color: var(--on-spruce)' : undefined}
+          >{item.label}</a>
+        ))}
+      </div>
+
+      {rows.length === 0 ? (
+        <p class="mt-6 card desk-panel p-4">No rows in this filter.</p>
+      ) : (
+        <ul class="mt-6 grid gap-3">
+          {rows.map((row) => (
+            <li>
+              <a class="card desk-panel desk-row" href={`/admin/item/${row.source}/${row.id}`}>
+                <span class="flex flex-wrap gap-2">
+                  <span class="badge">{sourceLabel(row.source)}</span>
+                  <span class:list={['badge', row.status === 'closed' && 'badge-closed']}>{statusLabel(row.status)}</span>
+                </span>
+                <span class="mt-2 block font-serif text-xl">{row.title}</span>
+                <span class="mt-1 block text-sm text-ink-soft">{row.summary}</span>
+                <span class="mt-2 block text-sm text-ink-soft">{formatChecked(row.created_at)}</span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
     </>
   ) : <DatabaseMissing />}
 </AdminLayout>

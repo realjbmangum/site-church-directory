@@ -1,0 +1,107 @@
+---
+import AdminLayout from '../../layouts/AdminLayout.astro';
+import DatabaseMissing from '../../components/DatabaseMissing.astro';
+import { getDb } from '../../lib/db';
+import { formatChecked } from '../../lib/format';
+import { weekNumbers } from '../../lib/queries';
+
+const db = getDb(Astro.locals);
+const sinceDate = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+const since = sinceDate.toISOString();
+const numbers = db ? await weekNumbers(db, since) : null;
+const sinceLabel = formatChecked(since) || since.slice(0, 10);
+
+const onRecord = numbers
+  ? [
+      ['Listings live (open)', numbers.openChurches, '/admin'],
+      ['Closed', numbers.closedChurches, null],
+      ['On record', numbers.openChurches + numbers.closedChurches, null],
+    ]
+  : [];
+const waiting = numbers
+  ? [
+      ['Submissions waiting', numbers.submissionsWaiting, '/admin?source=submission'],
+      ['Edits waiting', numbers.editsWaiting, '/admin?source=edit'],
+      ['Checks waiting', numbers.checksWaiting, '/admin?source=check'],
+      ['Unsorted inbox', numbers.inboxUnsorted, '/admin?source=inbox'],
+    ]
+  : [];
+const week = numbers
+  ? [
+      ['Checks recorded', numbers.checksRecorded],
+      ['Checks done', numbers.checksApproved + numbers.checksDismissed],
+      ['Checks approved', numbers.checksApproved],
+      ['Checks dismissed', numbers.checksDismissed],
+      ['Submissions and edits approved', numbers.submissionsApproved + numbers.editsApproved],
+      ['Submissions and edits rejected', numbers.submissionsRejected + numbers.editsRejected],
+      ['Inbox messages received', numbers.inboxReceived],
+    ]
+  : [];
+---
+
+<AdminLayout title="This week">
+  {db && numbers ? (
+    <>
+      <h1 class="font-serif text-3xl">This week</h1>
+      <p class="mt-2 max-w-2xl text-ink-soft">
+        Listings live are the open churches. Closed churches stay on record and off the map.
+        The last 7 days start {sinceLabel}.
+      </p>
+
+      <h2 class="font-serif text-2xl mt-8">On record</h2>
+      <div class="table-scroll">
+        <table class="data-table">
+          <caption class="sr-only">Listings on record</caption>
+          <thead>
+            <tr><th scope="col">Count</th><th scope="col">Number</th></tr>
+          </thead>
+          <tbody>
+            {onRecord.map(([label, value]) => (
+              <tr>
+                <th scope="row">{label}</th>
+                <td class="desk-num">{value}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <h2 class="font-serif text-2xl mt-8">Waiting now</h2>
+      <div class="table-scroll">
+        <table class="data-table">
+          <caption class="sr-only">Rows waiting on a decision</caption>
+          <thead>
+            <tr><th scope="col">Queue</th><th scope="col">Number</th></tr>
+          </thead>
+          <tbody>
+            {waiting.map(([label, value, href]) => (
+              <tr>
+                <th scope="row">{href ? <a href={String(href)}>{label}</a> : label}</th>
+                <td class="desk-num">{value}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <h2 class="font-serif text-2xl mt-8">Last 7 days</h2>
+      <div class="table-scroll">
+        <table class="data-table">
+          <caption class="sr-only">Desk activity in the last 7 days</caption>
+          <thead>
+            <tr><th scope="col">Activity</th><th scope="col">Number</th></tr>
+          </thead>
+          <tbody>
+            {week.map(([label, value]) => (
+              <tr>
+                <th scope="row">{label}</th>
+                <td class="desk-num">{value}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p class="mt-3 text-sm text-ink-soft">Checks done means a check was approved or dismissed in this window. Approving is what changes the listing.</p>
+    </>
+  ) : <DatabaseMissing />}
+</AdminLayout>

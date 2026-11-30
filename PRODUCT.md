@@ -8,7 +8,7 @@ web
 
 ## Stack
 
-Astro 5 on Cloudflare Workers, Tailwind CSS, Leaflet, Cloudflare D1 (`church-directory`), R2 for photos and logos. Public site is live at https://church-directory.bmangum1.workers.dev. Canonical domain is not attached. Do not deploy, change secrets, or change the domain from this work.
+Astro 5 on Cloudflare Workers, Tailwind CSS, Leaflet, Cloudflare D1 (`church-directory`), R2 for photos and logos. The public site is live at https://findachurch.directory. Remote D1 has migrations `0001` and `0002` applied (158 churches). `migrations/0003_desk_audit.sql` is local until Brian applies it. Do not deploy, change secrets, or change the domain from this work.
 
 ## Users
 
@@ -18,7 +18,7 @@ Primary: people moving to Charlotte who need a church they can actually visit. T
 
 Also: families looking for kids and youth programs; young adults; Spanish and other language speakers; people searching by denomination family or a specific body.
 
-Operators: a small review desk that approves submissions, corrections, photos, and listing checks. Nothing a visitor types becomes public until that desk approves it.
+Operators: Brian approves on the desk. ChurchBot proposes listing checks, edits, and notes through `/api/bot` and cannot approve or write a church row. Nothing a visitor or the bot types becomes public until Brian approves it.
 
 ## Product Purpose
 
@@ -30,11 +30,11 @@ Neighboring finders filter churches. This one keeps a copied sentence from the c
 
 ## Operating Context
 
-Visitors search the map (denomination family, then specific body, then language, place, Sunday time), open a church page, and follow directions or the church site. They can submit a missing church or suggest a correction. Reviewers work the admin desk. Analytics shows how the pilot breaks down. Search intent research lives in `data/charlotte/search_intent_categories.csv`.
+Visitors search the map (denomination family, then specific body, then language, place, Sunday time), open a church page, and follow directions or the church site. They can submit a missing church or suggest a correction. Brian works the admin desk at `/admin`. ChurchBot reads that queue and adds waiting rows. Analytics shows how the pilot breaks down. Search intent research lives in `data/charlotte/search_intent_categories.csv`.
 
 ## Capabilities and Constraints
 
-- Routes that must keep working: home, `/charlotte`, `/map`, `/church/[slug]`, `/church/[slug]/suggest`, `/denomination`, `/denomination/[family]`, `/denomination/[family]/[body]`, `/city/[slug]`, `/analytics`, `/submit`, `/about`, `/admin` and admin APIs, sitemaps, media.
+- Routes that must keep working: home, `/charlotte`, `/map`, `/church/[slug]`, `/church/[slug]/suggest`, `/denomination`, `/denomination/[family]`, `/denomination/[family]/[body]`, `/city/[slug]`, `/analytics`, `/submit`, `/about`, `/admin`, `/admin/week`, `/admin/item/...`, `/api/admin`, `/api/bot`, sitemaps, media.
 - D1 bindings, SEO (canonical, JSON-LD, sitemaps), and form posts stay as they are.
 - Required filters now: denomination (family then body), location, service time, language. Kids and youth, worship style, theology, young adults, LGBTQ stance, and outreach are columns ready for later. Fill them only from the church’s own words.
 - Trust: every listing shows proof and a last-verified date when a check exists.

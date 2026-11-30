@@ -7,6 +7,20 @@ import { first } from './db';
 
 const now = () => new Date().toISOString();
 
+type Guard = {
+  table: 'church_submissions' | 'church_edit_requests' | 'church_listing_checks' | 'inbox_messages';
+  column: 'status' | 'desk_status';
+  id: string;
+  value: string;
+};
+
+const SNAPSHOT = `SELECT id, slug, name, status, closed_reason, campus_name, address, city, state, zip,
+  phone, website, email, service_times, languages_text, proof_quote, proof_url, proof_strength, date_checked,
+  photo_key, logo_key, kids_youth, worship_style, theology, young_adults, lgbtq_stance, outreach,
+  denomination_family_id, denomination_body_id, denomination_original, denomination_evidence,
+  latitude, longitude, note, updated_at
+  FROM churches WHERE id = ?`;
+
 async function nextSlug(db: D1Database, name: string, city: string | null): Promise<string> {
   const base = churchSlug(name, city);
   let slug = base;
@@ -30,7 +44,20 @@ async function ensureCity(db: D1Database, city: string | null, state: string | n
   return id;
 }
 
-function patchStatements(db: D1Database, churchId: string, patch: ChurchPatch, cityId: string | null | undefined): D1PreparedStatement[] {
+function existsSql(guard: Guard): string {
+  return `EXISTS (SELECT 1 FROM ${guard.table} WHERE id = ? AND ${guard.column} = ?)`;
+}
+
+function patchStatements(
+  db: D1Database,
+  churchId: string,
+  patch: ChurchPatch,
+  cityId: string | null | undefined,
+  guard: Guard,
+  stamp: string,
+): D1PreparedStatement[] {
+  const exists = ` AND ${existsSql(guard)}`;
+  const existsBinds = [guard.id, guard.value];
   const keys = Object.keys(patch) as (keyof ChurchPatch)[];
   const statements: D1PreparedStatement[] = [];
   if (keys.length > 0 || cityId !== undefined) {
@@ -41,32 +68,110 @@ function patchStatements(db: D1Database, churchId: string, patch: ChurchPatch, c
       binds.push(cityId);
     }
     sets.push('updated_at = ?');
-    binds.push(now(), churchId);
-    statements.push(db.prepare(`UPDATE churches SET ${sets.join(', ')} WHERE id = ?`).bind(...binds));
-  } else {
-    statements.push(db.prepare(`UPDATE churches SET updated_at = ? WHERE id = ?`).bind(now(), churchId));
+    binds.push(stamp);
+    statements.push(db.prepare(`UPDATE churches SET ${sets.join(', ')} WHERE id = ?${exists}`).bind(...binds, churchId, ...existsBinds));
   }
   if ('languages_text' in patch) {
-    statements.push(db.prepare(`DELETE FROM church_languages WHERE church_id = ?`).bind(churchId));
+    statements.push(db.prepare(`DELETE FROM church_languages WHERE church_id = ?${exists}`).bind(churchId, ...existsBinds));
     const languages = splitLanguages(typeof patch.languages_text === 'string' ? patch.languages_text : '');
     for (const language of languages) {
-      statements.push(db.prepare(`INSERT INTO church_languages (church_id, language) VALUES (?, ?)`).bind(churchId, language));
+      statements.push(
+        db.prepare(
+          `INSERT INTO church_languages (church_id, language) SELECT ?, ? WHERE ${existsSql(guard)}`,
+        ).bind(churchId, language, ...existsBinds),
+      );
     }
   }
   if ('service_times' in patch) {
-    statements.push(db.prepare(`DELETE FROM church_service_times WHERE church_id = ?`).bind(churchId));
+    statements.push(db.prepare(`DELETE FROM church_service_times WHERE church_id = ?${exists}`).bind(churchId, ...existsBinds));
     const slots = parseServiceTimes(typeof patch.service_times === 'string' ? patch.service_times : '');
     const structured = slots.length ? JSON.stringify(slots) : null;
-    statements.push(db.prepare(`UPDATE churches SET service_times_structured = ? WHERE id = ?`).bind(structured, churchId));
+    statements.push(
+      db.prepare(`UPDATE churches SET service_times_structured = ? WHERE id = ?${exists}`).bind(structured, churchId, ...existsBinds),
+    );
+    const suffix = stamp.replace(/[^0-9]/g, '').slice(0, 14);
     slots.forEach((slot, index) => {
       statements.push(
         db.prepare(
-          `INSERT INTO church_service_times (id, church_id, day, time_label, minutes, source_text, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        ).bind(`${churchId}-t${index + 1}-${Date.now()}`, churchId, slot.day, slot.time_label, slot.minutes, slot.source_text, index + 1),
+          `INSERT INTO church_service_times (id, church_id, day, time_label, minutes, source_text, sort_order)
+           SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${existsSql(guard)}`,
+        ).bind(
+          `${churchId}-t${index + 1}-${suffix}`,
+          churchId,
+          slot.day,
+          slot.time_label,
+          slot.minutes,
+          slot.source_text,
+          index + 1,
+          ...existsBinds,
+        ),
       );
     });
   }
   return statements;
+}
+
+function auditInsert(
+  db: D1Database,
+  guard: Guard,
+  row: {
+    actor: string;
+    source: string;
+    sourceId: string;
+    action: string;
+    churchId: string | null;
+    before: unknown;
+    after: unknown;
+  },
+): D1PreparedStatement {
+  return db.prepare(
+    `INSERT INTO desk_audit (id, actor, source, source_id, action, church_id, before_json, after_json)
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?
+     WHERE ${existsSql(guard)}`,
+  ).bind(
+    crypto.randomUUID(),
+    row.actor,
+    row.source,
+    row.sourceId,
+    row.action,
+    row.churchId,
+    row.before == null ? null : JSON.stringify(row.before),
+    row.after == null ? null : JSON.stringify(row.after),
+    guard.id,
+    guard.value,
+  );
+}
+
+async function runDecision(db: D1Database, statements: D1PreparedStatement[]): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const results = await db.batch(statements);
+    const last = results[results.length - 1];
+    if (!last?.meta.changes) return { ok: false, error: 'already' };
+    return { ok: true };
+  } catch {
+    console.log(JSON.stringify({ event: 'desk_write_failed' }));
+    return { ok: false, error: 'save_failed' };
+  }
+}
+
+async function snapshot(db: D1Database, churchId: string | null): Promise<Record<string, unknown> | null> {
+  if (!churchId) return null;
+  return first<Record<string, unknown>>(db, SNAPSHOT, churchId);
+}
+
+async function closedWithoutReason(db: D1Database, churchId: string, patch: ChurchPatch): Promise<boolean> {
+  if (patch.status !== 'closed') return false;
+  if (typeof patch.closed_reason === 'string' && patch.closed_reason.trim()) return false;
+  const current = await first<{ closed_reason: string | null }>(db, `SELECT closed_reason FROM churches WHERE id = ?`, churchId);
+  return !current?.closed_reason?.trim();
+}
+
+async function cityForPatch(db: D1Database, churchId: string, patch: ChurchPatch): Promise<string | null | undefined> {
+  if (!('city' in patch) && !('state' in patch)) return undefined;
+  const current = await first<{ city: string | null; state: string | null }>(db, `SELECT city, state FROM churches WHERE id = ?`, churchId);
+  const city = (typeof patch.city === 'string' ? patch.city : patch.city === null ? null : current?.city) ?? null;
+  const state = (typeof patch.state === 'string' ? patch.state : patch.state === null ? null : current?.state) ?? null;
+  return ensureCity(db, city, state);
 }
 
 export async function approveSubmission(
@@ -111,13 +216,39 @@ export async function approveSubmission(
   const languages = splitLanguages(sub.languages_text);
   const slots = parseServiceTimes(sub.service_times);
   const stamp = now();
+  const guard: Guard = { table: 'church_submissions', column: 'status', id, value: 'waiting' };
+  const whereWaiting = `WHERE ${existsSql(guard)}`;
+  const waitingBinds = [id, 'waiting'];
+  const after = {
+    id: slug,
+    slug,
+    name: sub.name,
+    status: 'open',
+    city_id: cityId,
+    campus_name: sub.campus_name,
+    address: sub.address,
+    city: sub.city,
+    state: sub.state,
+    zip: sub.zip,
+    phone: sub.phone,
+    website: sub.website,
+    email: sub.email,
+    denomination_family_id: family?.id ?? null,
+    denomination_body_id: body?.id ?? null,
+    languages_text: languages.length ? languages.join('; ') : null,
+    service_times: sub.service_times,
+    note: sub.note,
+    created_at: stamp,
+    updated_at: stamp,
+  };
   const statements: D1PreparedStatement[] = [
     db.prepare(
       `INSERT INTO churches (
         id, slug, name, status, metro_id, city_id, campus_name, address, city, state, zip, phone, website, email,
         denomination_family_id, denomination_body_id, denomination_original, languages_text, service_times, service_times_structured,
         note, created_at, updated_at
-      ) VALUES (?, ?, ?, 'open', 'charlotte', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) SELECT ?, ?, ?, 'open', 'charlotte', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      ${whereWaiting}`,
     ).bind(
       slug,
       slug,
@@ -140,46 +271,63 @@ export async function approveSubmission(
       sub.note,
       stamp,
       stamp,
+      ...waitingBinds,
     ),
   ];
   for (const language of languages) {
-    statements.push(db.prepare(`INSERT INTO church_languages (church_id, language) VALUES (?, ?)`).bind(slug, language));
+    statements.push(
+      db.prepare(`INSERT INTO church_languages (church_id, language) SELECT ?, ? ${whereWaiting}`).bind(slug, language, ...waitingBinds),
+    );
   }
   slots.forEach((slot, index) => {
     statements.push(
       db.prepare(
-        `INSERT INTO church_service_times (id, church_id, day, time_label, minutes, source_text, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(`${slug}-t${index + 1}`, slug, slot.day, slot.time_label, slot.minutes, slot.source_text, index + 1),
+        `INSERT INTO church_service_times (id, church_id, day, time_label, minutes, source_text, sort_order)
+         SELECT ?, ?, ?, ?, ?, ?, ? ${whereWaiting}`,
+      ).bind(`${slug}-t${index + 1}`, slug, slot.day, slot.time_label, slot.minutes, slot.source_text, index + 1, ...waitingBinds),
     );
   });
+  statements.push(
+    auditInsert(db, guard, {
+      actor,
+      source: 'submission',
+      sourceId: id,
+      action: 'approve',
+      churchId: slug,
+      before: null,
+      after,
+    }),
+  );
   statements.push(
     db.prepare(
       `UPDATE church_submissions SET status = 'approved', decided_by = ?, decided_at = ?, church_id = ? WHERE id = ? AND status = 'waiting'`,
     ).bind(actor, stamp, slug, id),
   );
-  await db.batch(statements);
+  const decided = await runDecision(db, statements);
+  if (!decided.ok) return decided;
   return { ok: true, slug };
 }
 
 export async function rejectSubmission(db: D1Database, id: string, actor: string): Promise<{ ok: boolean; error?: string }> {
-  const result = await db.prepare(
-    `UPDATE church_submissions SET status = 'rejected', decided_by = ?, decided_at = ? WHERE id = ? AND status = 'waiting'`,
-  ).bind(actor, now(), id).run();
-  if (!result.meta.changes) return { ok: false, error: 'already' };
-  return { ok: true };
-}
-
-async function applyPatch(db: D1Database, churchId: string, patch: ChurchPatch): Promise<void> {
-  let cityId: string | null | undefined;
-  if ('city' in patch || 'state' in patch) {
-    const current = await first<{ city: string | null; state: string | null }>(db, `SELECT city, state FROM churches WHERE id = ?`, churchId);
-    const city = (typeof patch.city === 'string' ? patch.city : patch.city === null ? null : current?.city) ?? null;
-    const state = (typeof patch.state === 'string' ? patch.state : patch.state === null ? null : current?.state) ?? null;
-    cityId = await ensureCity(db, city, state);
-  }
-  const statements = patchStatements(db, churchId, patch, cityId);
-  if (statements.length === 1) await statements[0].run();
-  else await db.batch(statements);
+  const sub = await first<{ status: string }>(db, `SELECT status FROM church_submissions WHERE id = ?`, id);
+  if (!sub) return { ok: false, error: 'missing' };
+  if (sub.status !== 'waiting') return { ok: false, error: 'already' };
+  const stamp = now();
+  const guard: Guard = { table: 'church_submissions', column: 'status', id, value: 'waiting' };
+  return runDecision(db, [
+    auditInsert(db, guard, {
+      actor,
+      source: 'submission',
+      sourceId: id,
+      action: 'reject',
+      churchId: null,
+      before: null,
+      after: null,
+    }),
+    db.prepare(
+      `UPDATE church_submissions SET status = 'rejected', decided_by = ?, decided_at = ? WHERE id = ? AND status = 'waiting'`,
+    ).bind(actor, stamp, id),
+  ]);
 }
 
 export async function approveEdit(
@@ -210,6 +358,7 @@ export async function approveEdit(
     proposed = {};
   }
   const patch = sanitizePatch(proposed);
+  if (await closedWithoutReason(db, edit.church_id, patch)) return { ok: false, error: 'closed_reason' };
   if (edit.pending_asset_key) {
     if (!bucket) return { ok: false, error: 'save_failed' };
     const object = await bucket.get(edit.pending_asset_key);
@@ -222,11 +371,29 @@ export async function approveEdit(
     if (role === 'logo') patch.logo_key = finalKey;
     else patch.photo_key = finalKey;
   }
-  if (Object.keys(patch).length > 0) await applyPatch(db, edit.church_id, patch);
-  await db.prepare(
-    `UPDATE church_edit_requests SET status = 'approved', decided_by = ?, decided_at = ?, pending_asset_key = NULL WHERE id = ? AND status = 'waiting'`,
-  ).bind(actor, now(), id).run();
-  return { ok: true };
+  const stamp = now();
+  const before = await snapshot(db, edit.church_id);
+  const guard: Guard = { table: 'church_edit_requests', column: 'status', id, value: 'waiting' };
+  const cityId = await cityForPatch(db, edit.church_id, patch);
+  const statements = patchStatements(db, edit.church_id, patch, cityId, guard, stamp);
+  const after = Object.keys(patch).length ? { ...patch, updated_at: stamp } : null;
+  statements.push(
+    auditInsert(db, guard, {
+      actor,
+      source: 'edit',
+      sourceId: id,
+      action: 'approve',
+      churchId: edit.church_id,
+      before,
+      after,
+    }),
+  );
+  statements.push(
+    db.prepare(
+      `UPDATE church_edit_requests SET status = 'approved', decided_by = ?, decided_at = ?, pending_asset_key = NULL WHERE id = ? AND status = 'waiting'`,
+    ).bind(actor, stamp, id),
+  );
+  return runDecision(db, statements);
 }
 
 export async function rejectEdit(
@@ -235,18 +402,31 @@ export async function rejectEdit(
   id: string,
   actor: string,
 ): Promise<{ ok: boolean; error?: string }> {
-  const edit = await first<{ pending_asset_key: string | null; status: string }>(
+  const edit = await first<{ church_id: string | null; pending_asset_key: string | null; status: string }>(
     db,
-    `SELECT pending_asset_key, status FROM church_edit_requests WHERE id = ?`,
+    `SELECT church_id, pending_asset_key, status FROM church_edit_requests WHERE id = ?`,
     id,
   );
-  if (!edit || edit.status !== 'waiting') return { ok: false, error: 'already' };
+  if (!edit) return { ok: false, error: 'missing' };
+  if (edit.status !== 'waiting') return { ok: false, error: 'already' };
   if (edit.pending_asset_key && bucket) await bucket.delete(edit.pending_asset_key);
-  const result = await db.prepare(
-    `UPDATE church_edit_requests SET status = 'rejected', decided_by = ?, decided_at = ?, pending_asset_key = NULL WHERE id = ? AND status = 'waiting'`,
-  ).bind(actor, now(), id).run();
-  if (!result.meta.changes) return { ok: false, error: 'already' };
-  return { ok: true };
+  const stamp = now();
+  const before = await snapshot(db, edit.church_id);
+  const guard: Guard = { table: 'church_edit_requests', column: 'status', id, value: 'waiting' };
+  return runDecision(db, [
+    auditInsert(db, guard, {
+      actor,
+      source: 'edit',
+      sourceId: id,
+      action: 'reject',
+      churchId: edit.church_id,
+      before,
+      after: null,
+    }),
+    db.prepare(
+      `UPDATE church_edit_requests SET status = 'rejected', decided_by = ?, decided_at = ?, pending_asset_key = NULL WHERE id = ? AND status = 'waiting'`,
+    ).bind(actor, stamp, id),
+  ]);
 }
 
 export async function applyCheck(db: D1Database, id: string, actor: string): Promise<{ ok: boolean; error?: string }> {
@@ -264,17 +444,82 @@ export async function applyCheck(db: D1Database, id: string, actor: string): Pro
   const church = await first<{ id: string }>(db, `SELECT id FROM churches WHERE id = ?`, check.church_id);
   if (!church) return { ok: false, error: 'missing' };
   const patch = patchFromCheck(check);
-  await applyPatch(db, check.church_id, patch);
-  await db.prepare(
-    `UPDATE church_listing_checks SET status = 'applied', decided_by = ?, decided_at = ? WHERE id = ? AND status = 'waiting'`,
-  ).bind(actor, now(), id).run();
-  return { ok: true };
+  if (await closedWithoutReason(db, check.church_id, patch)) return { ok: false, error: 'closed_reason' };
+  const stamp = now();
+  const before = await snapshot(db, check.church_id);
+  const guard: Guard = { table: 'church_listing_checks', column: 'status', id, value: 'waiting' };
+  const cityId = await cityForPatch(db, check.church_id, patch);
+  const statements = patchStatements(db, check.church_id, patch, cityId, guard, stamp);
+  statements.push(
+    auditInsert(db, guard, {
+      actor,
+      source: 'check',
+      sourceId: id,
+      action: 'approve',
+      churchId: check.church_id,
+      before,
+      after: { ...patch, updated_at: stamp },
+    }),
+  );
+  statements.push(
+    db.prepare(
+      `UPDATE church_listing_checks SET status = 'applied', decided_by = ?, decided_at = ? WHERE id = ? AND status = 'waiting'`,
+    ).bind(actor, stamp, id),
+  );
+  return runDecision(db, statements);
 }
 
 export async function dismissCheck(db: D1Database, id: string, actor: string): Promise<{ ok: boolean; error?: string }> {
-  const result = await db.prepare(
-    `UPDATE church_listing_checks SET status = 'dismissed', decided_by = ?, decided_at = ? WHERE id = ? AND status = 'waiting'`,
-  ).bind(actor, now(), id).run();
-  if (!result.meta.changes) return { ok: false, error: 'already' };
-  return { ok: true };
+  const check = await first<{ church_id: string; status: string }>(
+    db,
+    `SELECT church_id, status FROM church_listing_checks WHERE id = ?`,
+    id,
+  );
+  if (!check) return { ok: false, error: 'missing' };
+  if (check.status !== 'waiting') return { ok: false, error: 'already' };
+  const stamp = now();
+  const before = await snapshot(db, check.church_id);
+  const guard: Guard = { table: 'church_listing_checks', column: 'status', id, value: 'waiting' };
+  return runDecision(db, [
+    auditInsert(db, guard, {
+      actor,
+      source: 'check',
+      sourceId: id,
+      action: 'dismiss',
+      churchId: check.church_id,
+      before,
+      after: null,
+    }),
+    db.prepare(
+      `UPDATE church_listing_checks SET status = 'dismissed', decided_by = ?, decided_at = ? WHERE id = ? AND status = 'waiting'`,
+    ).bind(actor, stamp, id),
+  ]);
+}
+
+export async function sortInbox(
+  db: D1Database,
+  id: string,
+  actor: string,
+  next: 'sorted' | 'dismissed',
+): Promise<{ ok: boolean; error?: string }> {
+  const message = await first<{ matched_church_id: string | null; desk_status: string }>(
+    db,
+    `SELECT matched_church_id, desk_status FROM inbox_messages WHERE id = ?`,
+    id,
+  );
+  if (!message) return { ok: false, error: 'missing' };
+  if (message.desk_status !== 'unsorted') return { ok: false, error: 'already' };
+  const guard: Guard = { table: 'inbox_messages', column: 'desk_status', id, value: 'unsorted' };
+  return runDecision(db, [
+    auditInsert(db, guard, {
+      actor,
+      source: 'inbox',
+      sourceId: id,
+      action: next === 'sorted' ? 'sort' : 'dismiss',
+      churchId: message.matched_church_id,
+      before: { desk_status: 'unsorted' },
+      after: { desk_status: next },
+    }),
+    db.prepare(`UPDATE inbox_messages SET desk_status = ? WHERE id = ? AND desk_status = 'unsorted'`).bind(next, id),
+  ]);
 }
